@@ -7,6 +7,9 @@ import argparse
 from pathlib import Path
 
 
+ASSISTANT_PAGE = Path(__file__).parent / "assets" / "ai-search-page.md"
+
+
 def config_path(path: Path) -> str:
     # Doxygen accepts quoted paths; keep generated fragments valid for spaces.
     return '"' + str(path.resolve()).replace('"', '\\"') + '"'
@@ -34,6 +37,9 @@ def main(argv: list[str] | None = None) -> int:
         f"HTML_FILE_EXTENSION = {args.html_extension}",
         f"GENERATE_TAGFILE = {config_path(args.tagfile)}",
         f"HTML_HEADER = {config_path(args.header)}",
+        # The AI Assistant chat page; Doxygen adds its navigation-tree entry
+        # alongside the project's other Markdown pages.
+        f"INPUT += {config_path(ASSISTANT_PAGE)}",
         "",
     ])
     args.output.parent.mkdir(parents=True, exist_ok=True)

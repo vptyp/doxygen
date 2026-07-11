@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "ai_search_fixture.cpp"
+ASSISTANT_PAGE = ROOT / "assets" / "ai-search-page.md"
 SPEC = importlib.util.spec_from_file_location("build_index", ROOT / "build_index.py")
 build_index = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader
@@ -89,13 +90,17 @@ class PipelineTest(unittest.TestCase):
             raw_header, header, doxyfile, manifest = (root / "raw-header.html", root / "header.html", root / "Doxyfile", root / "manifest.json")
             subprocess.run([self.doxygen, "-w", "html", str(raw_header), str(root / "footer.html"), str(root / "style.css")], check=True, capture_output=True, text=True)
             header.write_text(prepare_header.augment_header(raw_header.read_text(encoding="utf-8"), "$relpath^ai-search-data.json", "http://192.168.0.209:11434/v1", "test-model"), encoding="utf-8")
-            doxyfile.write_text("\n".join([f"INPUT = {FIXTURE}", "EXTRACT_ALL = YES", "GENERATE_XML = YES", f"XML_OUTPUT = {xml}", "GENERATE_HTML = YES", f"HTML_OUTPUT = {html}", "HTML_FILE_EXTENSION = .html", f"GENERATE_TAGFILE = {tagfile}", f"HTML_HEADER = {header}", "GENERATE_LATEX = NO", "QUIET = YES"]) + "\n", encoding="utf-8")
+            doxyfile.write_text("\n".join([f"INPUT = {FIXTURE} {ASSISTANT_PAGE}", "EXTRACT_ALL = YES", "GENERATE_XML = YES", f"XML_OUTPUT = {xml}", "GENERATE_HTML = YES", f"HTML_OUTPUT = {html}", "HTML_FILE_EXTENSION = .html", f"GENERATE_TAGFILE = {tagfile}", f"HTML_HEADER = {header}", "GENERATE_LATEX = NO", "QUIET = YES"]) + "\n", encoding="utf-8")
             version = subprocess.run([self.doxygen, "--version"], check=True, capture_output=True, text=True).stdout.split()[0]
             manifest.write_text(json.dumps({"source_revision": "fixture", "doxygen_version": version, "doxyfile_digest": "fixture", "html_file_extension": ".html"}), encoding="utf-8")
             subprocess.run(["python3", str(ROOT / "build_site.py"), "--doxygen", self.doxygen, "--doxyfile", str(doxyfile), "--xml", str(xml), "--html", str(html), "--tagfile", str(tagfile), "--manifest", str(manifest)], check=True, capture_output=True, text=True)
             self.assertTrue((html / "ai-search-data.json").is_file())
             self.assertTrue((html / "ai-search.js").is_file())
-            self.assertIn("doxygen-ai-search-button", (html / "index.html").read_text(encoding="utf-8"))
+            index_html = (html / "index.html").read_text(encoding="utf-8")
+            self.assertIn("ai-search.js", index_html)
+            self.assertNotIn("doxygen-ai-search-button", index_html)
+            assistant_pages = [page for page in html.glob("*.html") if "doxygen-ai-search-page" in page.read_text(encoding="utf-8")]
+            self.assertEqual(len(assistant_pages), 1)
 
 
 def main() -> int:

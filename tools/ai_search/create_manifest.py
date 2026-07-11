@@ -6,9 +6,21 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+
+def resolve_doxygen(parser: argparse.ArgumentParser, value: str) -> str:
+    # An unset shell variable ("--doxygen $DOXYGEN") otherwise surfaces as a
+    # cryptic "[Errno 13] Permission denied: ''" from subprocess.
+    if not value.strip():
+        parser.error("--doxygen is empty (is the DOXYGEN shell variable set in this shell?)")
+    resolved = shutil.which(str(Path(value).expanduser()))
+    if resolved is None:
+        parser.error(f"Doxygen binary not found or not executable: {value}")
+    return resolved
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -19,6 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--html-file-extension", required=True)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
+    args.doxygen = resolve_doxygen(parser, args.doxygen)
     try:
         # Doxygen --version may append a git hash, while XML stores the release
         # token only (for example, "1.16.1" instead of "1.16.1 (abcdef)").

@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 
-MARKER = "doxygen-ai-search-button"
+MARKER = "ai-search.js"
 
 
 def augment_header(header: str, index_url: str, api_base_url: str, model: str) -> str:
@@ -16,20 +16,15 @@ def augment_header(header: str, index_url: str, api_base_url: str, model: str) -
         raise ValueError("header already contains AI Search integration")
     if "</head>" not in header:
         raise ValueError("header has no </head> marker")
-    config = json.dumps({"indexUrl": index_url, "apiBaseUrl": api_base_url, "model": model})
+    # Doxygen substitutes $relpath^ per page; it lets the UI resolve
+    # root-relative html_href values from CREATE_SUBDIRS layouts.
+    config = json.dumps({"indexUrl": index_url, "apiBaseUrl": api_base_url, "model": model, "relPath": "$relpath^"})
     head = (
         '\n<link href="$relpath^ai-search.css" rel="stylesheet" type="text/css"/>\n'
         f"<script>window.DoxygenAiSearch={config};</script>\n"
         '<script defer="defer" src="$relpath^ai-search.js"></script>\n'
     )
-    header = header.replace("</head>", head + "</head>", 1)
-    button = '\n<button id="doxygen-ai-search-button" type="button">AI Search</button>\n'
-    marker = "<!-- end header part -->"
-    if marker in header:
-        return header.replace(marker, button + marker, 1)
-    if "<body>" in header:
-        return header.replace("<body>", "<body>" + button, 1)
-    raise ValueError("header has no insertion marker")
+    return header.replace("</head>", head + "</head>", 1)
 
 
 def main() -> int:

@@ -18,11 +18,14 @@ class PrepareHeaderTest(unittest.TestCase):
         self.assertIn("<!--BEGIN X--><!--END X-->", result)
         self.assertIn('$relpath^ai-search.js', result)
         self.assertIn('"apiBaseUrl": "http://192.168.0.209:11434/v1"', result)
-        self.assertIn('id="doxygen-ai-search-button"', result)
+        self.assertIn('"relPath": "$relpath^"', result)
+        # The chat now lives on the generated AI Assistant page; the header
+        # must not inject a button.
+        self.assertNotIn("doxygen-ai-search-button", result)
 
     def test_refuses_duplicate_injection(self):
         with self.assertRaisesRegex(ValueError, "already contains"):
-            prepare_header.augment_header("<head></head><body><button id='doxygen-ai-search-button'>", "x", "y", "z")
+            prepare_header.augment_header('<head><script src="ai-search.js"></script></head><body>', "x", "y", "z")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
-/* Static Doxygen AI Search companion.  All DOM output is text, never HTML. */
+/* Static Doxygen AI Search companion.  Answers are rendered from Markdown by
+   constructing DOM nodes only; raw HTML in model output always stays text. */
 (function () {
   "use strict";
 
@@ -149,21 +150,26 @@
     }
     state.sources.clear();
     const messages = [
-      { role: "system", content: "Answer only from tool results. Use search_docs before naming a symbol. Be concise and state uncertainty." },
+      { role: "system", content: "Answer only from tool results. Use search_docs before naming a symbol. Be concise and state uncertainty. Cite documented symbols, files, and pages as Markdown links of the form [readable name](@ref id), where id is exactly the id field from a tool result; the UI resolves each citation into a documentation link. Never show raw ids in the answer text." },
       ...state.messages,
       { role: "user", content: question }
     ];
     let totalBytes = bytes(JSON.stringify(messages));
     let totalToolCalls = 0;
-    for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+    let exhausted = false;
+    for (let round = 0; round <= MAX_TOOL_ROUNDS + 1; round += 1) {
       state.controller = new AbortController();
       const timeout = setTimeout(() => state.controller.abort(), timeoutMilliseconds());
       let response;
       try {
-        debugLog("chat request", { round, endpoint: baseUrl, model: configuredModel(), messageCount: messages.length });
+        debugLog("chat request", { round, exhausted, endpoint: baseUrl, model: configuredModel(), messageCount: messages.length });
         response = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
           method: "POST", headers: { "Content-Type": "application/json" }, signal: state.controller.signal,
-          body: JSON.stringify({ model: configuredModel(), messages, tools: TOOLS, stream: false })
+          // After the tool budget is spent, request one final answer without
+          // tools so the user gets a best-effort reply instead of an error.
+          body: JSON.stringify(exhausted
+            ? { model: configuredModel(), messages, stream: false }
+            : { model: configuredModel(), messages, tools: TOOLS, stream: false })
         });
       } finally { clearTimeout(timeout); state.controller = null; }
       if (!response.ok) throw new Error(`AI Search service returned HTTP ${response.status}`);
@@ -178,19 +184,26 @@
         state.messages = messages.slice(1);
         return message.content || "No answer was returned.";
       }
-      if (round === MAX_TOOL_ROUNDS || calls.length > MAX_TOOL_CALLS || totalToolCalls + calls.length > MAX_TOTAL_TOOL_CALLS) {
-        throw new Error("AI Search tool-call limit reached");
-      }
+      if (exhausted) throw new Error("AI Search service kept requesting tools after the tool budget was spent");
+      let callsThisRound = 0;
       for (const call of calls) {
         const fn = call && call.function;
-        const result = executeTool(fn && fn.name, fn && fn.arguments);
+        const allowed = callsThisRound < MAX_TOOL_CALLS && totalToolCalls < MAX_TOTAL_TOOL_CALLS;
+        const result = allowed
+          ? executeTool(fn && fn.name, fn && fn.arguments)
+          : { error: "tool-call budget exceeded; answer with the information gathered so far" };
         let content = JSON.stringify(result);
         if (bytes(content) > MAX_TOOL_BYTES) content = JSON.stringify({ error: "tool result exceeds context limit" });
-        debugLog("tool result", { round, tool: fn && fn.name, bytes: bytes(content), result });
+        debugLog("tool result", { round, tool: fn && fn.name, allowed, bytes: bytes(content), result });
         totalBytes += bytes(content);
         if (totalBytes > MAX_CONTEXT_BYTES) throw new Error("AI Search context limit reached");
         messages.push({ role: "tool", tool_call_id: call.id || "", content });
-        totalToolCalls += 1;
+        if (allowed) { callsThisRound += 1; totalToolCalls += 1; }
+      }
+      if (round === MAX_TOOL_ROUNDS || totalToolCalls >= MAX_TOTAL_TOOL_CALLS) {
+        exhausted = true;
+        debugLog("tool budget exhausted", { round, totalToolCalls });
+        messages.push({ role: "system", content: "The tool budget is spent. Answer the question now using only the tool results above; state any remaining uncertainty." });
       }
     }
     throw new Error("AI Search tool-call limit reached");
@@ -203,6 +216,276 @@
     return value;
   }
 
+  function textNode(value) {
+    return document.createTextNode(value);
+  }
+
+  function safeHref(url) {
+    if (/^(https?:|mailto:)/i.test(url)) return url;
+    if (!url || /^[a-z][a-z0-9+.-]*:/i.test(url)) return null;
+    return url;
+  }
+
+  // Inline Markdown: code spans, Doxygen-style "[name](@ref id)" citations,
+  // plain links, bold, italic, and bare "@ref id" as a fallback.  Alternation
+  // order makes code spans win, so markup inside backticks stays literal.
+  const INLINE_PATTERN = /(`+)([\s\S]+?)\1|\[([^\]\n]+)\]\(\s*[@\\]ref\s+([^)\s]+)\s*\)|\[([^\]\n]+)\]\(([^)\s]*)\)|(\*\*|__)([\s\S]+?)\7|(?<![\w*])([*_])(?![\s*_])([\s\S]+?)\9(?![\w])|[@\\]ref\s+([\w/#.~-]*\w)/g;
+
+  // html_href values are relative to the HTML root; the current page may sit
+  // in a CREATE_SUBDIRS subdirectory, so prefix Doxygen's per-page $relpath^.
+  function docHref(href) {
+    return (cfg.relPath || "") + href;
+  }
+
+  // Models sometimes mangle canonical ids into output paths or href-like
+  // strings ("d0/d1/classFoo_1abc", "classFoo.html#abc"); try those readings.
+  function resolveRef(raw) {
+    if (!state.payload) return null;
+    const base = raw.split("/").pop();
+    const [file, anchor] = base.split("#");
+    const candidates = [raw, base, base.replace(/\.\w+$/, "")];
+    if (anchor) candidates.push(file.replace(/\.\w+$/, "") + "_1" + anchor);
+    for (const id of candidates) {
+      const record = recordById(id);
+      if (record && record.html_href) return record;
+    }
+    return null;
+  }
+
+  function refLink(record, label) {
+    addSource(record);
+    const link = element("a", "el", label);
+    link.href = docHref(record.html_href);
+    return link;
+  }
+
+  // Auto-link symbol mentions the model wrote as plain text or code spans.
+  // Qualified names ("Class::member") need an exact short-name match plus a
+  // word-bounded qualified match against the symbol's signature.  Bare names
+  // must look like identifiers (uppercase letter, underscore, or "()") and
+  // match exactly one symbol.  Ambiguous or unknown names stay text.
+  const MENTION_PATTERN = /[A-Za-z_]\w*(?:::~?[A-Za-z_]\w*)*(?:\(\))?/g;
+  const mentionCache = new Map();
+
+  function scanSymbols(qualified) {
+    const short = qualified.split("::").pop();
+    const matches = [];
+    for (const record of Object.values(state.payload.symbols)) {
+      if (record.short_name !== short || !record.html_href) continue;
+      if (qualified.includes("::")) {
+        const name = record.name || "";
+        const index = name.indexOf(qualified);
+        if (index < 0) continue;
+        const before = index > 0 ? name[index - 1] : "";
+        const after = name[index + qualified.length] || "";
+        if (/[\w~:]/.test(before) || /\w/.test(after)) continue;
+      }
+      matches.push(record);
+    }
+    if (matches.length <= 1) return matches[0] || null;
+    // Prefer the least-nested scope: prose "findClassAndMember" means
+    // Foo::findClassAndMember rather than Foo::impl::findClassAndMember.
+    const depth = (record) => ((record.name || "").split("(")[0].match(/::/g) || []).length;
+    matches.sort((left, right) => depth(left) - depth(right));
+    if (depth(matches[0]) < depth(matches[1])) return matches[0];
+    // Same-depth candidates (e.g. overloads) on one page: cite the page.
+    const files = new Set(matches.map(record => record.html_href.split("#")[0]));
+    if (files.size === 1) return { ...matches[0], html_href: matches[0].html_href.split("#")[0] };
+    return null;
+  }
+
+  function recordForMention(token) {
+    if (!state.payload) return null;
+    const name = token.replace(/\(\)$/, "");
+    if (!name.includes("::") && !/[A-Z_]/.test(name) && !token.endsWith("()")) return null;
+    if (!mentionCache.has(name)) mentionCache.set(name, scanSymbols(name));
+    return mentionCache.get(name);
+  }
+
+  function emitText(text, parent) {
+    let last = 0;
+    for (const match of text.matchAll(MENTION_PATTERN)) {
+      const record = recordForMention(match[0]);
+      if (!record) continue;
+      if (match.index > last) parent.append(textNode(text.slice(last, match.index)));
+      parent.append(refLink(record, match[0]));
+      last = match.index + match[0].length;
+    }
+    if (last < text.length) parent.append(textNode(text.slice(last)));
+  }
+
+  function renderInline(text, parent) {
+    let last = 0;
+    for (const match of text.matchAll(INLINE_PATTERN)) {
+      if (match.index > last) emitText(text.slice(last, match.index), parent);
+      if (match[1] !== undefined) {
+        const code = element("code", "", match[2]);
+        const record = recordForMention(match[2].trim().replace(/\(.*\)$/, ""));
+        if (record) {
+          const link = refLink(record, "");
+          link.append(code);
+          parent.append(link);
+        } else {
+          parent.append(code);
+        }
+      } else if (match[3] !== undefined) {
+        const record = resolveRef(match[4]);
+        // An unresolvable citation keeps its readable label, never the raw id.
+        const target = record ? refLink(record, "") : parent;
+        renderInline(match[3], target);
+        if (record) parent.append(target);
+      } else if (match[5] !== undefined) {
+        const href = safeHref(match[6]);
+        if (href) {
+          const link = element("a");
+          link.href = href;
+          renderInline(match[5], link);
+          parent.append(link);
+        } else {
+          parent.append(textNode(match[0]));
+        }
+      } else if (match[7] !== undefined) {
+        const strong = element("strong");
+        renderInline(match[8], strong);
+        parent.append(strong);
+      } else if (match[9] !== undefined) {
+        const emphasis = element("em");
+        renderInline(match[10], emphasis);
+        parent.append(emphasis);
+      } else {
+        const record = resolveRef(match[11]);
+        if (record) parent.append(refLink(record, record.short_name || record.name || record.title || match[11]));
+        else parent.append(textNode(match[11]));
+      }
+      last = match.index + match[0].length;
+    }
+    if (last < text.length) emitText(text.slice(last), parent);
+  }
+
+  function listItemMatch(line) {
+    return line.match(/^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/);
+  }
+
+  function renderList(lines, index, container, ordered) {
+    const indent = listItemMatch(lines[index])[1].length;
+    const list = element(ordered ? "ol" : "ul");
+    let item = null;
+    while (index < lines.length && lines[index].trim()) {
+      const match = listItemMatch(lines[index]);
+      if (match && match[1].length < indent) break;
+      if (match && match[1].length === indent) {
+        item = element("li");
+        renderInline(match[2], item);
+        list.append(item);
+        index += 1;
+      } else if (match) {
+        index = renderList(lines, index, item || list, /^\s*\d/.test(lines[index]));
+      } else if (item) {
+        item.append(textNode(" "));
+        renderInline(lines[index].trim(), item);
+        index += 1;
+      } else {
+        break;
+      }
+    }
+    container.append(list);
+    return index;
+  }
+
+  function splitTableRow(line) {
+    return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(cell => cell.trim());
+  }
+
+  function isTableSeparator(line) {
+    return line !== undefined && line.includes("-") && line.includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(line);
+  }
+
+  function renderTable(lines, index, container) {
+    const table = element("table", "doxtable");
+    const headRow = element("tr");
+    for (const cell of splitTableRow(lines[index])) {
+      const heading = element("th");
+      renderInline(cell, heading);
+      headRow.append(heading);
+    }
+    const head = element("thead");
+    head.append(headRow);
+    const body = element("tbody");
+    index += 2;
+    while (index < lines.length && lines[index].includes("|") && lines[index].trim()) {
+      const row = element("tr");
+      for (const cell of splitTableRow(lines[index])) {
+        const data = element("td");
+        renderInline(cell, data);
+        row.append(data);
+      }
+      body.append(row);
+      index += 1;
+    }
+    table.append(head, body);
+    container.append(table);
+    return index;
+  }
+
+  function renderMarkdown(text, container) {
+    const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) { i += 1; continue; }
+      const fence = line.match(/^\s*(```|~~~)/);
+      if (fence) {
+        const code = [];
+        i += 1;
+        while (i < lines.length && !lines[i].trim().startsWith(fence[1])) { code.push(lines[i]); i += 1; }
+        i += 1;
+        // "fragment" is Doxygen's code-block class, so the active theme
+        // (doxygen.css or e.g. Doxygen Awesome) styles it like generated docs.
+        const block = element("pre", "fragment");
+        block.append(element("code", "", code.join("\n")));
+        container.append(block);
+        continue;
+      }
+      const heading = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
+      if (heading) {
+        const title = element("h" + heading[1].length);
+        renderInline(heading[2], title);
+        container.append(title);
+        i += 1;
+        continue;
+      }
+      if (/^\s{0,3}([-*_])( *\1){2,}\s*$/.test(line)) {
+        container.append(element("hr"));
+        i += 1;
+        continue;
+      }
+      if (/^\s*>/.test(line)) {
+        const quoted = [];
+        while (i < lines.length && /^\s*>/.test(lines[i])) { quoted.push(lines[i].replace(/^\s*> ?/, "")); i += 1; }
+        const quote = element("blockquote");
+        renderMarkdown(quoted.join("\n"), quote);
+        container.append(quote);
+        continue;
+      }
+      if (listItemMatch(line)) {
+        i = renderList(lines, i, container, /^\s*\d/.test(line));
+        continue;
+      }
+      if (line.includes("|") && isTableSeparator(lines[i + 1])) {
+        i = renderTable(lines, i, container);
+        continue;
+      }
+      const paragraph = [];
+      while (i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>)/.test(lines[i]) && !listItemMatch(lines[i])) {
+        paragraph.push(lines[i]);
+        i += 1;
+      }
+      const block = element("p");
+      renderInline(paragraph.join("\n"), block);
+      container.append(block);
+    }
+  }
+
   function renderSources(container) {
     container.replaceChildren();
     if (!state.sources.size) return;
@@ -210,7 +493,7 @@
     for (const source of state.sources.values()) {
       const item = element("li");
       const link = element("a", "", source.name || source.title || source.id);
-      link.href = source.html_href;
+      link.href = docHref(source.html_href);
       item.append(link);
       list.append(item);
     }
@@ -218,11 +501,9 @@
   }
 
   function mount() {
-    const button = document.getElementById("doxygen-ai-search-button");
-    if (!button) return;
-    const dialog = element("dialog", "doxygen-ai-search-dialog");
-    const close = element("button", "doxygen-ai-search-close", "Close");
-    const answer = element("pre", "doxygen-ai-search-answer", "Ask a question about this documentation.");
+    const container = document.getElementById("doxygen-ai-search-page");
+    if (!container) return;
+    const answer = element("div", "doxygen-ai-search-answer textblock", "Ask a question about this documentation.");
     const sources = element("div", "doxygen-ai-search-source-container");
     const endpoint = element("input", "doxygen-ai-search-endpoint");
     endpoint.type = "url";
@@ -257,12 +538,9 @@
     cancel.disabled = true;
     const form = element("div", "doxygen-ai-search-form");
     form.append(input, send, cancel);
-    dialog.append(close, settings, answer, sources, form);
-    document.body.append(dialog);
-    button.addEventListener("click", () => dialog.showModal());
-    close.addEventListener("click", () => dialog.close());
+    container.replaceChildren(settings, answer, sources, form);
     cancel.addEventListener("click", () => state.controller && state.controller.abort());
-    send.addEventListener("click", async () => {
+    const ask = async () => {
       const question = input.value.trim();
       if (!question) return;
       cfg.apiBaseUrl = endpoint.value.trim();
@@ -274,13 +552,26 @@
       localStorage.setItem("doxygen-ai-search-timeout-seconds", cfg.timeoutSeconds);
       localStorage.setItem("doxygen-ai-search-debug", String(cfg.debug));
       send.disabled = true; cancel.disabled = false; answer.textContent = "Searching…";
-      try { answer.textContent = await requestChat(question); renderSources(sources); }
+      try {
+        const content = await requestChat(question);
+        answer.textContent = "";
+        renderMarkdown(content, answer);
+        renderSources(sources);
+      }
       catch (error) { answer.textContent = `AI Search unavailable: ${error.message || error}`; }
       finally { send.disabled = false; cancel.disabled = true; }
+    };
+    send.addEventListener("click", ask);
+    input.addEventListener("keydown", (event) => {
+      if (event && event.key === "Enter" && !event.shiftKey && !send.disabled) {
+        event.preventDefault();
+        ask();
+      }
     });
   }
 
   cfg.searchDocs = async (query, limit) => { await loadPayload(); return searchDocs(query, limit); };
+  cfg.renderMarkdown = renderMarkdown;
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount);
   else mount();
 }());

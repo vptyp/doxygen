@@ -1,9 +1,24 @@
-#doxygen-ai-search-button { margin: .4rem; padding: .35rem .65rem; cursor: pointer; }
-.doxygen-ai-search-dialog { width: min(48rem, 92vw); border: 1px solid #777; border-radius: .4rem; padding: 1rem; color: CanvasText; background: Canvas; }
-.doxygen-ai-search-close { float: right; }
-.doxygen-ai-search-answer { clear: both; white-space: pre-wrap; min-height: 10rem; max-height: 45vh; overflow: auto; font: inherit; }
-.doxygen-ai-search-form { display: flex; gap: .5rem; align-items: end; }
-.doxygen-ai-search-input { flex: 1; min-height: 4rem; }
+#doxygen-ai-search-page { max-width: 60rem; }
+.doxygen-ai-search-answer { min-height: 8rem; margin: .6rem 0; line-height: 1.45; }
+/* Fallback styling for rendered Markdown answers.  :where() keeps specificity
+   at zero so the Doxygen theme (doxygen.css, Doxygen Awesome, ...) wins for
+   pre.fragment, table.doxtable, blockquote, headings, and links. */
+:where(.doxygen-ai-search-answer) p { margin: .5rem 0; white-space: pre-wrap; }
+:where(.doxygen-ai-search-answer) :is(h1, h2, h3, h4, h5, h6) { margin: .9rem 0 .4rem; line-height: 1.25; }
+:where(.doxygen-ai-search-answer) h1 { font-size: 1.25em; }
+:where(.doxygen-ai-search-answer) h2 { font-size: 1.15em; }
+:where(.doxygen-ai-search-answer) :is(h3, h4, h5, h6) { font-size: 1.05em; }
+:where(.doxygen-ai-search-answer) code { font-family: ui-monospace, monospace; font-size: .92em; background: rgba(127, 127, 127, .18); padding: .05em .25em; border-radius: .2em; }
+:where(.doxygen-ai-search-answer) pre { margin: .5rem 0; padding: .55rem .7rem; background: rgba(127, 127, 127, .14); border-radius: .3rem; overflow-x: auto; }
+:where(.doxygen-ai-search-answer) pre code { background: none; padding: 0; font-size: .95em; }
+:where(.doxygen-ai-search-answer) :is(ul, ol) { margin: .4rem 0; padding-left: 1.5rem; }
+:where(.doxygen-ai-search-answer) li { margin: .15rem 0; }
+:where(.doxygen-ai-search-answer) blockquote { margin: .5rem 0; padding-left: .7rem; border-left: 3px solid #999; opacity: .85; }
+:where(.doxygen-ai-search-answer) table { border-collapse: collapse; margin: .5rem 0; max-width: 100%; }
+:where(.doxygen-ai-search-answer) :is(th, td) { border: 1px solid #999; padding: .2rem .55rem; text-align: left; }
+:where(.doxygen-ai-search-answer) hr { border: none; border-top: 1px solid #999; margin: .7rem 0; }
+.doxygen-ai-search-form { display: flex; gap: .5rem; align-items: end; margin-top: .8rem; }
+.doxygen-ai-search-input { flex: 1; min-height: 4rem; box-sizing: border-box; font: inherit; }
 .doxygen-ai-search-settings { margin: .5rem 0; }
 .doxygen-ai-search-settings label { display: block; margin: .35rem 0; }
 .doxygen-ai-search-settings input { box-sizing: border-box; display: block; width: 100%; }

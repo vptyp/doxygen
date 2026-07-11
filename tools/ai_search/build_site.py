@@ -27,6 +27,17 @@ SPEC.loader.exec_module(build_index)
 ASSETS = ("ai-search.js", "ai-search.css")
 
 
+def resolve_doxygen(parser: argparse.ArgumentParser, value: str) -> str:
+    # An unset shell variable ("--doxygen $DOXYGEN") otherwise surfaces as a
+    # cryptic "[Errno 13] Permission denied: ''" from subprocess.
+    if not value.strip():
+        parser.error("--doxygen is empty (is the DOXYGEN shell variable set in this shell?)")
+    resolved = shutil.which(str(Path(value).expanduser()))
+    if resolved is None:
+        parser.error(f"Doxygen binary not found or not executable: {value}")
+    return resolved
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--doxygen", default="doxygen")
@@ -36,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tagfile", required=True, type=Path, help="GENERATE_TAGFILE configured in the Doxyfile")
     parser.add_argument("--manifest", required=True, type=Path)
     args = parser.parse_args(argv)
+    args.doxygen = resolve_doxygen(parser, args.doxygen)
     if not args.doxyfile.is_file():
         parser.error(f"missing Doxyfile: {args.doxyfile}")
     try:
