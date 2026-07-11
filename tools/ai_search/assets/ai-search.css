@@ -1,0 +1,12 @@
+#doxygen-ai-search-button { margin: .4rem; padding: .35rem .65rem; cursor: pointer; }
+.doxygen-ai-search-dialog { width: min(48rem, 92vw); border: 1px solid #777; border-radius: .4rem; padding: 1rem; color: CanvasText; background: Canvas; }
+.doxygen-ai-search-close { float: right; }
+.doxygen-ai-search-answer { clear: both; white-space: pre-wrap; min-height: 10rem; max-height: 45vh; overflow: auto; font: inherit; }
+.doxygen-ai-search-form { display: flex; gap: .5rem; align-items: end; }
+.doxygen-ai-search-input { flex: 1; min-height: 4rem; }
+.doxygen-ai-search-settings { margin: .5rem 0; }
+.doxygen-ai-search-settings label { display: block; margin: .35rem 0; }
+.doxygen-ai-search-settings input { box-sizing: border-box; display: block; width: 100%; }
+.doxygen-ai-search-settings input[type="checkbox"] { display: inline-block; width: auto; margin-left: .4rem; }
+.doxygen-ai-search-sources { margin-top: .25rem; }
+.doxygen-ai-search-sources-title { font-weight: bold; }

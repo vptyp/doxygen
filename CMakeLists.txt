@@ -339,6 +339,7 @@ add_subdirectory(addon)
 
 enable_testing()
 add_subdirectory(testing)
+add_subdirectory(tools/ai_search)
 
 include(cmake/packaging.cmake) # set CPACK_xxxx properties
 include(CPack)
